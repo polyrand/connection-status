@@ -13,7 +13,7 @@ dependencies = ["rich", "textual", "psutil", "httpx"]
 constats = "constats:main"
 
 [tool.uv]
-exclude-newer = "P7D"
+exclude-newer = "1 week"
 
 [build-system]
 requires = ["uv_build>=0.9.9,<0.10.0"]
