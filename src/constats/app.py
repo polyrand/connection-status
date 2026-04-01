@@ -1,9 +1,10 @@
 """Textual App for the network monitor dashboard."""
 
 import asyncio
-from dataclasses import dataclass
+import shutil
+import tempfile
+from pathlib import Path
 from typing import Any
-from typing import cast
 from typing import override
 
 from textual.app import App
@@ -13,14 +14,9 @@ from textual.containers import VerticalScroll
 from textual.events import Resize
 from textual.widgets import Footer
 from textual.widgets import Header
-from textual.worker import Worker
-from textual.worker import (
-    get_current_worker,  # pyright: ignore[reportUnknownVariableType]
-)
 
 from constats.collectors import PROVIDERS
 from constats.collectors import InternetProvider
-from constats.collectors import WifiDetails
 from constats.collectors import check_provider
 from constats.collectors import dns_lookup
 from constats.collectors import get_all_interface_stats
@@ -31,6 +27,7 @@ from constats.collectors import get_tcp_counts
 from constats.collectors import get_wifi_details
 from constats.collectors import get_wifi_info
 from constats.collectors import ping_once
+from constats.store import MetricStore
 from constats.widgets import DnsSection
 from constats.widgets import LeftColumn
 from constats.widgets import NetworkSection
@@ -46,60 +43,17 @@ from constats.widgets import WifiInfoModal
 
 NARROW_WIDTH = 100
 
+# Collection intervals in seconds
+PING_INTERVAL = 1.0
+DNS_INTERVAL = 1.0
+TCP_INTERVAL = 1.0
+IFACE_INTERVAL = 1.0
+WIFI_DETAILS_INTERVAL = 7.0
+PROVIDERS_INTERVAL = 5.0
 
-class JitterCalculator:
-    """Calculate jitter from a series of latency measurements."""
-
-    def __init__(self, window_size: int = 10) -> None:
-        self.window_size = window_size
-        self.values: list[float] = []
-
-    def add(self, value: float | None) -> float | None:
-        if value is None:
-            return None
-
-        self.values.append(value)
-        if len(self.values) > self.window_size:
-            self.values = self.values[-self.window_size :]
-
-        if len(self.values) < 2:
-            return 0.0
-
-        diffs = [
-            abs(self.values[i] - self.values[i - 1]) for i in range(1, len(self.values))
-        ]
-        return sum(diffs) / len(diffs)
-
-
-class LossCalculator:
-    """Calculate packet loss percentage over a window."""
-
-    def __init__(self, window_size: int = 20) -> None:
-        self.window_size = window_size
-        self.results: list[bool] = []
-
-    def add(self, success: bool) -> float:
-        self.results.append(success)
-        if len(self.results) > self.window_size:
-            self.results = self.results[-self.window_size :]
-
-        if not self.results:
-            return 0.0
-
-        failures = sum(1 for r in self.results if not r)
-        return (failures / len(self.results)) * 100
-
-
-@dataclass
-class InterfaceState:
-    """Tracks previous stats for rate calculation."""
-
-    last_bytes_recv: int
-    last_bytes_sent: int
-
-
-PROVIDER_CHECK_INTERVAL = 5
-WIFI_DETAILS_INTERVAL = 10
+# Prune metrics older than 6 hours
+PRUNE_MAX_AGE_MS = 6 * 3_600_000
+PRUNE_INTERVAL = 600.0
 
 
 class NetworkMonitorApp(App[None]):
@@ -128,12 +82,13 @@ class NetworkMonitorApp(App[None]):
         self.gateway: str | None = None
         self.dns_server: str | None = None
 
-        self.router_jitter = JitterCalculator()
-        self.router_loss = LossCalculator()
+        self._db_dir = tempfile.mkdtemp(prefix="constats_")
+        db_path = Path(self._db_dir) / "metrics.db"
+        self.store = MetricStore(db_path=db_path)
 
-        self.interface_states: dict[str, InterfaceState] = {}
-        self.last_io_time = 0.0
-        self.tick_count = 0
+        # Track last-seen ts per metric type to avoid pushing stale
+        # values into widget history (which would inflate sparklines).
+        self._last_seen_ts: dict[str, int] = {}
 
     @override
     def compose(self) -> ComposeResult:
@@ -153,7 +108,26 @@ class NetworkMonitorApp(App[None]):
     async def on_mount(self) -> None:
         await self._init_network_info()
         self._update_layout()
-        self.set_interval(interval=self.interval, callback=self.collect_metrics)
+
+        # Launch independent collection workers
+        self.run_worker(self._collect_ping_loop(), exclusive=False, name="ping")
+        self.run_worker(self._collect_dns_loop(), exclusive=False, name="dns")
+        self.run_worker(self._collect_tcp_loop(), exclusive=False, name="tcp")
+        self.run_worker(self._collect_iface_loop(), exclusive=False, name="iface")
+        self.run_worker(self._collect_wifi_details_loop(), exclusive=False, name="wifi")
+        self.run_worker(
+            self._collect_providers_loop(), exclusive=False, name="providers"
+        )
+
+        # Render from store on a fixed interval
+        self.set_interval(interval=self.interval, callback=self._render_from_store)
+
+        # Periodic pruning
+        self.set_interval(interval=PRUNE_INTERVAL, callback=self._prune_store)
+
+    def on_unmount(self) -> None:
+        self.store.close()
+        shutil.rmtree(self._db_dir, ignore_errors=True)
 
     def on_resize(self, event: Resize) -> None:
         self._update_layout(width=event.size.width)
@@ -177,25 +151,24 @@ class NetworkMonitorApp(App[None]):
             left_col.remove_class("narrow")
             right_col.remove_class("narrow")
 
+    # ── Initialization ──────────────────────────────────────────────────
+
     async def _init_network_info(self) -> None:
         self.gateway = await get_gateway()
         self.dns_server = await get_dns_server()
         ssid, band = await get_wifi_info()
-        wifi_details = await get_wifi_details()
+
+        self.store.insert(
+            metric_type="network_info",
+            data={"gateway": self.gateway, "dns_server": self.dns_server},
+        )
+        self.store.insert(
+            metric_type="wifi_info",
+            data={"ssid": ssid, "band": band},
+        )
 
         router_section = self.query_one("#router", RouterSection)
         router_section.subtitle = self.gateway or "Unknown"
-        router_section.update_wifi_details(
-            WifiDetailsData(
-                ip_address=wifi_details.ip_address,
-                channel=wifi_details.channel,
-                rssi=wifi_details.rssi,
-                noise=wifi_details.noise,
-                tx_rate=wifi_details.tx_rate,
-                phy_mode=wifi_details.phy_mode,
-                mcs_index=wifi_details.mcs_index,
-            )
-        )
 
         dns_section = self.query_one("#dns", DnsSection)
         dns_section.subtitle = self.dns_server or "Unknown"
@@ -203,177 +176,248 @@ class NetworkMonitorApp(App[None]):
         wifi_header = self.query_one("#wifi", WifiHeader)
         wifi_header.update_info(ssid=ssid, band=band)
 
-        iface_stats = get_all_interface_stats()
-        for iface in iface_stats:
-            self.interface_states[iface.name] = InterfaceState(
-                last_bytes_recv=iface.bytes_recv,
-                last_bytes_sent=iface.bytes_sent,
-            )
-        self.last_io_time = asyncio.get_running_loop().time()
+    # ── Collection workers ──────────────────────────────────────────────
 
-    async def _check_and_update_provider(self, provider: InternetProvider) -> None:
-        """Check a single provider and update UI immediately."""
+    async def _collect_ping_loop(self) -> None:
+        while True:
+            if self.gateway:
+                try:
+                    latency = await ping_once(target=self.gateway)
+                except Exception:
+                    latency = None
+                self.store.insert(
+                    metric_type="router_ping",
+                    data={"latency_ms": latency},
+                )
+            await asyncio.sleep(PING_INTERVAL)
+
+    async def _collect_dns_loop(self) -> None:
+        while True:
+            try:
+                lookup_ms = await dns_lookup(hostname=self.dns_hostname)
+            except Exception:
+                lookup_ms = None
+            self.store.insert(
+                metric_type="dns_lookup",
+                data={"lookup_ms": lookup_ms},
+            )
+            await asyncio.sleep(DNS_INTERVAL)
+
+    async def _collect_tcp_loop(self) -> None:
+        while True:
+            try:
+                established, time_wait = await get_tcp_counts()
+            except Exception:
+                established, time_wait = 0, 0
+            self.store.insert(
+                metric_type="tcp_counts",
+                data={"established": established, "time_wait": time_wait},
+            )
+            await asyncio.sleep(TCP_INTERVAL)
+
+    async def _collect_iface_loop(self) -> None:
+        while True:
+            try:
+                iface_stats = get_all_interface_stats()
+                for iface in iface_stats:
+                    self.store.insert(
+                        metric_type="interface_stats",
+                        data={
+                            "name": iface.name,
+                            "bytes_recv": iface.bytes_recv,
+                            "bytes_sent": iface.bytes_sent,
+                        },
+                    )
+            except Exception:
+                pass
+            await asyncio.sleep(IFACE_INTERVAL)
+
+    async def _collect_wifi_details_loop(self) -> None:
+        while True:
+            try:
+                details = await get_wifi_details()
+                self.store.insert(
+                    metric_type="wifi_details",
+                    data={
+                        "ip_address": details.ip_address,
+                        "channel": details.channel,
+                        "rssi": details.rssi,
+                        "noise": details.noise,
+                        "tx_rate": details.tx_rate,
+                        "phy_mode": details.phy_mode,
+                        "mcs_index": details.mcs_index,
+                        "band": details.band,
+                    },
+                )
+            except Exception:
+                pass
+            await asyncio.sleep(WIFI_DETAILS_INTERVAL)
+
+    async def _collect_providers_loop(self) -> None:
+        while True:
+            try:
+                async with asyncio.TaskGroup() as tg:
+                    for provider in InternetProvider:
+                        tg.create_task(self._collect_single_provider(provider=provider))
+            except Exception:
+                pass
+            await asyncio.sleep(PROVIDERS_INTERVAL)
+
+    async def _collect_single_provider(self, *, provider: InternetProvider) -> None:
+        provider_info = PROVIDERS.get(provider)
+        provider_name = provider_info.name if provider_info else str(provider)
+
         try:
             metrics = await check_provider(provider=provider, timeout=5.0)
         except Exception:
             metrics = None
 
-        provider_info = PROVIDERS.get(provider)
-        provider_name = provider_info.name if provider_info else str(provider)
-        providers_section = self.query_one("#providers", ProvidersSection)
-
         if metrics:
-            providers_section.update_provider(
-                provider_name=provider_name,
-                is_online=metrics.is_online,
-                dns_ms=metrics.dns_ms,
-                connect_ms=metrics.connect_ms,
-                total_ms=metrics.total_ms,
+            self.store.insert(
+                metric_type="provider_check",
+                data={
+                    "provider": provider_name,
+                    "is_online": metrics.is_online,
+                    "dns_ms": metrics.dns_ms,
+                    "connect_ms": metrics.connect_ms,
+                    "total_ms": metrics.total_ms,
+                },
             )
         else:
-            providers_section.update_provider(
-                provider_name=provider_name,
-                is_online=False,
-                dns_ms=None,
-                connect_ms=None,
-                total_ms=None,
+            self.store.insert(
+                metric_type="provider_check",
+                data={
+                    "provider": provider_name,
+                    "is_online": False,
+                    "dns_ms": None,
+                    "connect_ms": None,
+                    "total_ms": None,
+                },
             )
 
-    def collect_metrics(self) -> None:
-        self.run_worker(self._collect_metrics_worker(), exclusive=True)
+    # ── Render from store ───────────────────────────────────────────────
 
-    async def _collect_metrics_worker(self) -> None:
-        worker = cast(Worker[None], get_current_worker())
-        self.tick_count += 1
+    def _prune_store(self) -> None:
+        self.store.prune(max_age_ms=PRUNE_MAX_AGE_MS)
 
-        async def safe_call(coro: Any) -> Any:
-            try:
-                return await coro
-            except Exception:
-                return None
+    def _is_new(self, metric_type: str, row: dict[str, Any]) -> bool:
+        """Return True if this row has a newer ts than the last one we saw."""
+        ts = int(row["ts"])
+        prev = self._last_seen_ts.get(metric_type, -1)
+        if ts <= prev:
+            return False
+        self._last_seen_ts[metric_type] = ts
+        return True
 
-        should_check_providers = (self.tick_count % PROVIDER_CHECK_INTERVAL) == 1
-        should_check_wifi = (self.tick_count % WIFI_DETAILS_INTERVAL) == 1
+    def _render_from_store(self) -> None:
+        """Read latest metrics from store and update UI widgets."""
+        self._render_router()
+        self._render_dns()
+        self._render_tcp()
+        self._render_network()
+        self._render_wifi_details()
+        self._render_providers()
 
-        router_ping_task = None
-        dns_task = None
-        wifi_details_task = None
-
-        async with asyncio.TaskGroup() as tg:
-            if self.gateway:
-                router_ping_task = tg.create_task(
-                    safe_call(ping_once(target=self.gateway))
-                )
-
-            dns_task = tg.create_task(
-                safe_call(dns_lookup(hostname=self.dns_hostname))
-            )
-
-            if should_check_wifi:
-                wifi_details_task = tg.create_task(safe_call(get_wifi_details()))
-
-            if should_check_providers:
-                for provider in InternetProvider:
-                    tg.create_task(self._check_and_update_provider(provider=provider))
-
-        if worker.is_cancelled:
+    def _render_router(self) -> None:
+        latest_ping = self.store.get_latest(metric_type="router_ping")
+        if latest_ping is None:
             return
 
-        router_ping = router_ping_task.result() if router_ping_task else None
-        dns_time = dns_task.result()
-        wifi_details = wifi_details_task.result() if wifi_details_task else None
-
-        router_jitter_val: float | None = None
-        router_loss_val: float = 0.0
-        if self.gateway:
-            router_jitter_val = self.router_jitter.add(router_ping)
-            router_loss_val = self.router_loss.add(router_ping is not None)
-
-        tcp_established, tcp_time_wait = await get_tcp_counts()
-
-        current_time = asyncio.get_running_loop().time()
-        elapsed = current_time - self.last_io_time
-        self.last_io_time = current_time
-
-        iface_stats = get_all_interface_stats()
-        interface_rates: dict[str, tuple[float, float]] = {}
-
-        for iface in iface_stats:
-            state = self.interface_states.get(iface.name)
-            if state is None:
-                self.interface_states[iface.name] = InterfaceState(
-                    last_bytes_recv=iface.bytes_recv,
-                    last_bytes_sent=iface.bytes_sent,
-                )
-                interface_rates[iface.name] = (0.0, 0.0)
-            elif elapsed > 0:
-                down_rate = (iface.bytes_recv - state.last_bytes_recv) / elapsed
-                up_rate = (iface.bytes_sent - state.last_bytes_sent) / elapsed
-                interface_rates[iface.name] = (down_rate, up_rate)
-                state.last_bytes_recv = iface.bytes_recv
-                state.last_bytes_sent = iface.bytes_sent
-                self.interface_states[iface.name] = state
-            else:
-                interface_rates[iface.name] = (0.0, 0.0)
-
-        self._update_ui(
-            router_ping=router_ping,
-            router_jitter=router_jitter_val,
-            router_loss=router_loss_val,
-            dns_time=dns_time,
-            tcp_established=tcp_established,
-            tcp_time_wait=tcp_time_wait,
-            interface_rates=interface_rates,
-            wifi_details=wifi_details,
-        )
-
-    def _update_ui(
-        self,
-        router_ping: float | None,
-        router_jitter: float | None,
-        router_loss: float,
-        dns_time: float | None,
-        tcp_established: int,
-        tcp_time_wait: int,
-        interface_rates: dict[str, tuple[float, float]],
-        wifi_details: WifiDetails | None = None,
-    ) -> None:
+        is_new_ping = self._is_new(metric_type="router_ping", row=latest_ping)
         router_section = self.query_one("#router", RouterSection)
-        router_section.update_ping(
-            latency=router_ping,
-            jitter=router_jitter,
-            loss=router_loss,
-        )
 
-        if wifi_details is not None:
-            router_section.update_wifi_details(
-                WifiDetailsData(
-                    ip_address=wifi_details.ip_address,
-                    channel=wifi_details.channel,
-                    rssi=wifi_details.rssi,
-                    noise=wifi_details.noise,
-                    tx_rate=wifi_details.tx_rate,
-                    phy_mode=wifi_details.phy_mode,
-                    mcs_index=wifi_details.mcs_index,
-                )
-            )
+        if is_new_ping:
+            latency = latest_ping.get("latency_ms")
+            jitter = self.store.compute_jitter(window=10)
+            loss = self.store.compute_loss(window=20)
+            router_section.update_ping(latency=latency, jitter=jitter, loss=loss)
+
+    def _render_dns(self) -> None:
+        latest_dns = self.store.get_latest(metric_type="dns_lookup")
+        if latest_dns is None:
+            return
+        if not self._is_new(metric_type="dns_lookup", row=latest_dns):
+            return
 
         dns_section = self.query_one("#dns", DnsSection)
-        dns_section.update_lookup(lookup_time=dns_time)
+        dns_section.update_lookup(lookup_time=latest_dns.get("lookup_ms"))
+
+    def _render_tcp(self) -> None:
+        latest_tcp = self.store.get_latest(metric_type="tcp_counts")
+        if latest_tcp is None:
+            return
+        if not self._is_new(metric_type="tcp_counts", row=latest_tcp):
+            return
 
         tcp_section = self.query_one("#tcp", TcpSection)
-        tcp_section.update_counts(established=tcp_established, time_wait=tcp_time_wait)
+        tcp_section.update_counts(
+            established=latest_tcp["established"],
+            time_wait=latest_tcp["time_wait"],
+        )
 
+    def _render_network(self) -> None:
+        # Interface stats share a metric_type but have per-interface rows.
+        # Use the latest overall interface_stats ts as the freshness check.
+        latest_iface = self.store.get_latest(metric_type="interface_stats")
+        if latest_iface is None:
+            return
+        if not self._is_new(metric_type="interface_stats", row=latest_iface):
+            return
+
+        rates = self.store.compute_interface_rates()
         network_section = self.query_one("#network", NetworkSection)
-        for iface_name, (down_rate, up_rate) in interface_rates.items():
+        for iface_name, (down_rate, up_rate) in rates.items():
             network_section.update_interface(
                 iface_name=iface_name,
                 down_rate=down_rate,
                 up_rate=up_rate,
             )
 
+    def _render_wifi_details(self) -> None:
+        latest_wifi = self.store.get_latest(metric_type="wifi_details")
+        if latest_wifi is None:
+            return
+        if not self._is_new(metric_type="wifi_details", row=latest_wifi):
+            return
+
+        router_section = self.query_one("#router", RouterSection)
+        router_section.update_wifi_details(
+            WifiDetailsData(
+                ip_address=latest_wifi.get("ip_address"),
+                channel=latest_wifi.get("channel"),
+                rssi=latest_wifi.get("rssi"),
+                noise=latest_wifi.get("noise"),
+                tx_rate=latest_wifi.get("tx_rate"),
+                phy_mode=latest_wifi.get("phy_mode"),
+                mcs_index=latest_wifi.get("mcs_index"),
+            )
+        )
+
+    def _render_providers(self) -> None:
+        latest_provider = self.store.get_latest(metric_type="provider_check")
+        if latest_provider is None:
+            return
+        if not self._is_new(metric_type="provider_check", row=latest_provider):
+            return
+
+        provider_rows = self.store.get_latest_per_key(
+            metric_type="provider_check",
+            key="provider",
+        )
+        providers_section = self.query_one("#providers", ProvidersSection)
+        for p in provider_rows:
+            providers_section.update_provider(
+                provider_name=p["provider"],
+                is_online=p["is_online"],
+                dns_ms=p.get("dns_ms"),
+                connect_ms=p.get("connect_ms"),
+                total_ms=p.get("total_ms"),
+            )
+
+    # ── Actions ─────────────────────────────────────────────────────────
+
     def action_refresh(self) -> None:
-        self.collect_metrics()
+        self._render_from_store()
 
     def action_show_tcp_connections(self) -> None:
         self.run_worker(self._show_tcp_connections_worker(), exclusive=False)
