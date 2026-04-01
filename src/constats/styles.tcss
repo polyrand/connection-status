@@ -1,0 +1,416 @@
+Screen {
+    layout: vertical;
+}
+
+Header {
+    dock: top;
+}
+
+Footer {
+    dock: bottom;
+}
+
+#main-scroll {
+    height: 1fr;
+    padding: 0 1;
+}
+
+WifiHeader {
+    height: 1;
+    margin-bottom: 0;
+}
+
+WifiHeader > .wifi-info {
+    text-style: bold;
+    color: $success;
+}
+
+/* Two-column layout */
+#columns {
+    layout: horizontal;
+    height: auto;
+    width: 100%;
+}
+
+LeftColumn {
+    width: 1fr;
+    height: auto;
+    padding-right: 1;
+}
+
+RightColumn {
+    width: 1fr;
+    height: auto;
+    padding-left: 1;
+}
+
+/* Narrow mode: single column */
+#columns.narrow {
+    layout: vertical;
+}
+
+LeftColumn.narrow {
+    width: 100%;
+    padding-right: 0;
+}
+
+RightColumn.narrow {
+    width: 100%;
+    padding-left: 0;
+}
+
+/* Compact section styling */
+CompactSection {
+    height: auto;
+    margin-bottom: 1;
+}
+
+CompactSection > .section-title {
+    text-style: bold;
+    color: $primary;
+}
+
+/* Router section styling */
+RouterSection {
+    height: auto;
+    margin-bottom: 1;
+}
+
+RouterSection > .section-title {
+    text-style: bold;
+    color: $primary;
+}
+
+RouterSection > .router-clickable {
+    text-style: bold underline;
+}
+
+RouterSection:hover {
+    background: $surface-lighten-1;
+}
+
+RouterSection > .wifi-details-row {
+    height: 1;
+    margin-left: 1;
+}
+
+RouterSection .wifi-detail-label {
+    width: 5;
+    color: $foreground-muted;
+}
+
+RouterSection .wifi-detail-value {
+    width: auto;
+    min-width: 12;
+    color: $foreground;
+    margin-right: 2;
+}
+
+RouterSection .wifi-detail-hint {
+    width: auto;
+    color: $foreground-muted;
+    text-style: italic;
+}
+
+RouterSection .rssi-good {
+    color: $success;
+}
+
+RouterSection .rssi-warning {
+    color: $warning;
+}
+
+RouterSection .rssi-critical {
+    color: $error;
+}
+
+/* WiFi Info Modal */
+WifiInfoModal {
+    align: center middle;
+}
+
+#wifi-modal-container {
+    width: 70%;
+    height: 70%;
+    background: $surface;
+    border: thick $primary;
+    padding: 1 2;
+}
+
+#wifi-modal-title {
+    text-style: bold;
+    color: $primary;
+    margin-bottom: 1;
+}
+
+#wifi-modal-scroll {
+    height: 1fr;
+}
+
+#wifi-explanation {
+    padding: 0 1;
+}
+
+DnsSection {
+    height: auto;
+    margin-bottom: 1;
+}
+
+DnsSection > .section-title {
+    text-style: bold;
+    color: $primary;
+}
+
+TcpSection {
+    height: auto;
+    margin-bottom: 1;
+}
+
+TcpSection > .section-title {
+    text-style: bold;
+    color: $primary;
+}
+
+TcpSection > .tcp-row {
+    height: 1;
+    margin-left: 1;
+}
+
+TcpSection .tcp-label {
+    width: auto;
+    margin-right: 1;
+    color: $foreground-muted;
+}
+
+TcpSection .tcp-value {
+    width: 4;
+    color: $success;
+}
+
+TcpSection .tcp-clickable {
+    text-style: bold underline;
+}
+
+TcpSection:hover {
+    background: $surface-lighten-1;
+}
+
+/* TCP Connections Modal */
+TcpConnectionsModal {
+    align: center middle;
+}
+
+#tcp-modal-container {
+    width: 80%;
+    height: 80%;
+    background: $surface;
+    border: thick $primary;
+    padding: 1 2;
+}
+
+#tcp-modal-title {
+    text-style: bold;
+    color: $primary;
+    margin-bottom: 1;
+}
+
+#tcp-modal-scroll {
+    height: 1fr;
+}
+
+#tcp-table {
+    height: auto;
+}
+
+/* Providers Section */
+ProvidersSection {
+    height: auto;
+    margin-bottom: 1;
+}
+
+ProvidersSection > .section-title {
+    text-style: bold;
+    color: $primary;
+}
+
+ProvidersSection > .prov-header {
+    height: 1;
+    margin-left: 1;
+    color: $foreground-muted;
+}
+
+.prov-hdr-name {
+    width: 10;
+}
+
+.prov-hdr-status {
+    width: 4;
+}
+
+.prov-hdr-metric {
+    width: 6;
+    text-align: right;
+    margin-left: 1;
+}
+
+ProviderRow {
+    height: 1;
+    width: 100%;
+    margin-left: 1;
+}
+
+ProviderRow > .prov-name {
+    width: 10;
+    color: $foreground;
+}
+
+ProviderRow > .prov-status {
+    width: 4;
+}
+
+ProviderRow > .prov-status.online {
+    color: $success;
+}
+
+ProviderRow > .prov-status.offline {
+    color: $error;
+}
+
+ProviderRow > .prov-dns {
+    width: 6;
+    text-align: right;
+    margin-left: 1;
+    color: $foreground-muted;
+}
+
+ProviderRow > .prov-conn {
+    width: 6;
+    text-align: right;
+    margin-left: 1;
+    color: $foreground-muted;
+}
+
+ProviderRow > .prov-total {
+    width: 6;
+    text-align: right;
+    margin-left: 1;
+    color: $success;
+}
+
+/* Network Section */
+NetworkSection {
+    height: auto;
+    margin-bottom: 1;
+}
+
+NetworkSection > .section-title {
+    text-style: bold;
+    color: $primary;
+}
+
+NetworkSection > .network-header {
+    height: 1;
+    margin-left: 1;
+    color: $foreground-muted;
+}
+
+.net-hdr-name {
+    width: 6;
+}
+
+.net-hdr-label {
+    width: 5;
+    text-align: right;
+}
+
+.net-hdr-spark {
+    width: 1fr;
+    min-width: 6;
+    margin-left: 1;
+}
+
+InterfaceRow {
+    height: 1;
+    width: 100%;
+    margin-left: 1;
+    margin-bottom: 1;
+}
+
+InterfaceRow > .iface-name {
+    width: 6;
+    color: $foreground;
+}
+
+InterfaceRow > .iface-down-value {
+    width: 5;
+    text-align: right;
+    color: $success;
+}
+
+InterfaceRow > .iface-down-spark {
+    width: 1fr;
+    min-width: 6;
+    margin-left: 1;
+    max-height: 1;
+}
+
+InterfaceRow > .iface-up-value {
+    width: 5;
+    text-align: right;
+    color: $warning;
+}
+
+InterfaceRow > .iface-up-spark {
+    width: 1fr;
+    min-width: 6;
+    margin-left: 1;
+    max-height: 1;
+}
+
+/* Compact metric row styling */
+CompactMetricRow {
+    height: 1;
+    width: 100%;
+    margin-left: 1;
+    margin-bottom: 1;
+    align: left middle;
+}
+
+CompactMetricRow > .metric-label {
+    width: 6;
+    color: $foreground-muted;
+}
+
+CompactMetricRow > .metric-value {
+    width: 6;
+    text-align: right;
+}
+
+CompactMetricRow > .metric-sparkline {
+    width: 1fr;
+    min-width: 6;
+    margin-left: 1;
+    max-height: 1;
+}
+
+/* Color thresholds */
+CompactMetricRow.good > .metric-value {
+    color: $success;
+}
+
+CompactMetricRow.warning > .metric-value {
+    color: $warning;
+}
+
+CompactMetricRow.critical > .metric-value {
+    color: $error;
+}
+
+/* Sparkline colors */
+Sparkline > .sparkline--max-color {
+    color: $primary;
+}
+
+Sparkline > .sparkline--min-color {
+    color: $primary-darken-3;
+}

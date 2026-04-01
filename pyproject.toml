@@ -1,0 +1,98 @@
+[project]
+name = "constats"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "polyrand", email = "37962604+polyrand@users.noreply.github.com" },
+]
+requires-python = ">=3.13"
+dependencies = ["rich", "textual", "psutil"]
+
+[project.scripts]
+constats = "constats:main"
+
+[build-system]
+requires = ["uv_build>=0.9.9,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "isort>=7.0.0",
+    "mypy>=1.19.1",
+    "pyright>=1.1.408",
+    "pytest>=9.0.2",
+    "ruff>=0.14.14",
+    "ty>=0.0.14",
+    "types-psutil>=7.0.0",
+]
+
+
+[tool.ruff]
+exclude = ["references/", "llm_assets/"]
+
+[tool.ruff.lint.isort]
+force-single-line = true
+
+[tool.ruff.lint]
+select = [
+    "F", # Pyflakes
+    "I", # isort
+]
+extend-select = [
+    "Q",      # flake8-quotes
+    "RUF100", # Unused noqa directive
+    "RUF018", # Assignment in assert
+    "UP",     # pyupgrade
+    "I",      # isort
+    # "D",      # pydocstyle
+    "TID251", # flake8-tidy-imports
+    # "PLW1514", # unspecified-encoding
+]
+flake8-quotes = { inline-quotes = "double", multiline-quotes = "double" }
+ignore = [
+    "D105", # ignore missing docstring in magic methods
+    "D107", # ignore missing docstring in __init__ methods
+    "D203", # 1 blank line required before class docstring
+    "D212", # Multi-line docstring summary should start at the first line
+]
+
+[tool.ty.src]
+exclude = ["references/", "llm_assets/", "inspiration/"]
+
+
+[tool.pyright]
+typeCheckingMode = "strict"
+pythonVersion = "3.13"
+
+exclude = [".git", ".venv", "references/", "llm_assets/", "inspiration/"]
+
+reportImplicitOverride = true
+reportUnnecessaryIsInstance = false
+
+[tool.mypy]
+strict = true
+pretty = true
+show_error_codes = true
+
+exclude = ['references/', 'llm_assets/', 'inspiration/']
+
+strict_equality = true
+implicit_reexport = true
+check_untyped_defs = true
+no_implicit_optional = true
+
+warn_return_any = true
+warn_unreachable = true
+warn_unused_configs = true
+
+warn_unused_ignores = false
+warn_redundant_casts = false
+
+disallow_any_generics = true
+disallow_untyped_defs = true
+disallow_untyped_calls = true
+disallow_subclassing_any = true
+disallow_incomplete_defs = true
+disallow_untyped_decorators = true
+cache_fine_grained = true
