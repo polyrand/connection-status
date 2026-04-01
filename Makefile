@@ -14,7 +14,7 @@ help: ## Display this message
 
 
 PROJECT_NAME := miniagent
-UV_RUN := uv run
+UV_RUN := uv run --frozen
 
 
 .PHONY: gl

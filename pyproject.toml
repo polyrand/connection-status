@@ -7,10 +7,13 @@ authors = [
     { name = "polyrand", email = "37962604+polyrand@users.noreply.github.com" },
 ]
 requires-python = ">=3.13"
-dependencies = ["rich", "textual", "psutil"]
+dependencies = ["rich", "textual", "psutil", "httpx"]
 
 [project.scripts]
 constats = "constats:main"
+
+[tool.uv]
+exclude-newer = "P7D"
 
 [build-system]
 requires = ["uv_build>=0.9.9,<0.10.0"]
