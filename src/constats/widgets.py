@@ -1,6 +1,9 @@
 """Compound widgets for the network monitor dashboard."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
 from typing import override
@@ -14,8 +17,14 @@ from textual.reactive import reactive
 from textual.screen import ModalScreen
 from textual.widgets import DataTable
 from textual.widgets import Label
+from textual.widgets import ProgressBar
 from textual.widgets import Sparkline
 from textual.widgets import Static
+
+if TYPE_CHECKING:
+    from constats.collectors import SpeedTestProgress
+    from constats.collectors import SpeedTestResult
+    from constats.store import MetricStore
 
 
 class CompactMetricRow(Horizontal):
@@ -811,6 +820,177 @@ class WifiHeader(Static):
     def update_info(self, ssid: str | None, band: str | None) -> None:
         self.ssid = ssid or "--"
         self.band = band or ""
+
+
+class SpeedTestModal(ModalScreen[None]):
+    """Modal for running and displaying speed test with bufferbloat detection."""
+
+    BINDINGS = [
+        ("escape", "cancel_or_dismiss", "Close"),
+        ("s", "cancel_or_dismiss", "Close"),
+    ]
+
+    SPARKLINE_SIZE = 40
+
+    phase_text: reactive[str] = reactive("Initializing...")
+    progress_pct: reactive[float] = reactive(0.0)
+    test_running: reactive[bool] = reactive(True)
+
+    def __init__(self, *, store: MetricStore, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.store = store
+        self._download_history: list[float] = []
+        self._upload_history: list[float] = []
+        self._ping_history: list[float] = []
+
+    @override
+    def compose(self) -> ComposeResult:
+        with Vertical(id="speed-modal-container"):
+            yield Label("Speed Test", id="speed-modal-title")
+            yield Label("Initializing...", id="speed-phase")
+            yield ProgressBar(id="speed-progress", total=100, show_eta=False)
+            with Horizontal(classes="speed-result-row"):
+                yield Label("Download", classes="speed-label")
+                yield Label("--", id="speed-download", classes="speed-value")
+                yield Sparkline([], id="speed-dl-spark", classes="speed-sparkline")
+            with Horizontal(classes="speed-result-row"):
+                yield Label("Upload", classes="speed-label")
+                yield Label("--", id="speed-upload", classes="speed-value")
+                yield Sparkline([], id="speed-ul-spark", classes="speed-sparkline")
+            with Horizontal(classes="speed-result-row"):
+                yield Label("Idle Ping", classes="speed-label")
+                yield Label("--", id="speed-idle-ping", classes="speed-value")
+            with Horizontal(classes="speed-result-row"):
+                yield Label("Loaded Ping", classes="speed-label")
+                yield Label("--", id="speed-loaded-ping", classes="speed-value")
+                yield Sparkline([], id="speed-ping-spark", classes="speed-sparkline")
+            with Horizontal(classes="speed-result-row"):
+                yield Label("Bufferbloat", classes="speed-label")
+                yield Label("--", id="speed-bloat", classes="speed-value")
+                yield Label("", id="speed-grade", classes="speed-grade")
+            yield Static("", id="speed-history")
+
+    def on_mount(self) -> None:
+        self.run_worker(self._run_test(), exclusive=True, name="speed-test")
+
+    def watch_phase_text(self, value: str) -> None:
+        try:
+            self.query_one("#speed-phase", Label).update(value)
+        except Exception:
+            pass
+
+    def watch_progress_pct(self, value: float) -> None:
+        try:
+            self.query_one("#speed-progress", ProgressBar).update(progress=value)
+        except Exception:
+            pass
+
+    def _update_live(self, progress: SpeedTestProgress) -> None:
+        """Update the modal with live speed test data."""
+        self.phase_text = progress.phase
+        self.progress_pct = progress.progress_pct
+
+        if progress.download_mbps > 0:
+            dl_label = self.query_one("#speed-download", Label)
+            dl_label.update(f"{progress.download_mbps:.1f} Mbps")
+            self._download_history.append(progress.download_mbps)
+            dl_spark = self.query_one("#speed-dl-spark", Sparkline)
+            dl_spark.data = self._download_history[-self.SPARKLINE_SIZE :]
+
+        if progress.upload_mbps > 0:
+            ul_label = self.query_one("#speed-upload", Label)
+            ul_label.update(f"{progress.upload_mbps:.1f} Mbps")
+            self._upload_history.append(progress.upload_mbps)
+            ul_spark = self.query_one("#speed-ul-spark", Sparkline)
+            ul_spark.data = self._upload_history[-self.SPARKLINE_SIZE :]
+
+        if progress.latest_ping_ms is not None:
+            ping_label = self.query_one("#speed-loaded-ping", Label)
+            ping_label.update(f"{progress.latest_ping_ms:.1f} ms")
+            self._ping_history.append(progress.latest_ping_ms)
+            ping_spark = self.query_one("#speed-ping-spark", Sparkline)
+            ping_spark.data = self._ping_history[-self.SPARKLINE_SIZE :]
+
+    async def _run_test(self) -> None:
+        from constats.collectors import run_speed_test
+
+        try:
+            result = await run_speed_test(
+                ping_target="1.1.1.1",
+                on_progress=self._update_live,
+            )
+            self._display_results(result=result)
+            self._store_result(result=result)
+            self._display_history()
+        except ConnectionError as exc:
+            self.phase_text = str(exc)
+        except Exception as exc:
+            self.phase_text = f"Error: {exc}"
+        finally:
+            self.test_running = False
+
+    def _display_results(self, *, result: SpeedTestResult) -> None:
+        self.phase_text = "Complete (press ESC/s to close)"
+
+        download_label = self.query_one("#speed-download", Label)
+        download_label.update(f"{result.download.speed_mbps:.1f} Mbps")
+
+        upload_label = self.query_one("#speed-upload", Label)
+        upload_label.update(f"{result.upload.speed_mbps:.1f} Mbps")
+
+        idle_label = self.query_one("#speed-idle-ping", Label)
+        idle_label.update(f"{result.idle_latency_ms:.1f} ms")
+
+        loaded_label = self.query_one("#speed-loaded-ping", Label)
+        loaded_label.update(f"{result.loaded_latency_ms:.1f} ms")
+
+        bloat_label = self.query_one("#speed-bloat", Label)
+        sign = "+" if result.bufferbloat_ms >= 0 else ""
+        bloat_label.update(f"{sign}{result.bufferbloat_ms:.1f} ms")
+
+        grade_label = self.query_one("#speed-grade", Label)
+        grade_label.update(f"Grade: {result.bufferbloat_grade.value}")
+        grade_class = f"grade-{result.bufferbloat_grade.value.lower()}"
+        grade_label.add_class(grade_class)
+
+    def _store_result(self, *, result: SpeedTestResult) -> None:
+        self.store.insert(
+            metric_type="speed_test",
+            data={
+                "idle_latency_ms": result.idle_latency_ms,
+                "download_mbps": result.download.speed_mbps,
+                "upload_mbps": result.upload.speed_mbps,
+                "loaded_latency_ms": result.loaded_latency_ms,
+                "bufferbloat_ms": result.bufferbloat_ms,
+                "bufferbloat_grade": result.bufferbloat_grade.value,
+            },
+        )
+
+    def _display_history(self) -> None:
+        history = self.store.get_speed_test_history(limit=5)
+        if len(history) < 2:
+            return
+
+        lines = ["\nHistory:"]
+        # Skip the last entry (it's the one we just added)
+        for entry in history[:-1]:
+            down = entry.get("download_mbps", 0)
+            up = entry.get("upload_mbps", 0)
+            bloat = entry.get("bufferbloat_ms", 0)
+            grade = entry.get("bufferbloat_grade", "?")
+            sign = "+" if bloat >= 0 else ""
+            lines.append(f"  dl:{down:.0f} ul:{up:.0f}  {sign}{bloat:.0f}ms  {grade}")
+
+        history_widget = self.query_one("#speed-history", Static)
+        history_widget.update("\n".join(lines))
+
+    def action_cancel_or_dismiss(self) -> None:
+        if self.test_running:
+            self.workers.cancel_all()
+            self.test_running = False
+            self.phase_text = "Cancelled"
+        else:
+            self.dismiss(None)
 
 
 class LeftColumn(Vertical):

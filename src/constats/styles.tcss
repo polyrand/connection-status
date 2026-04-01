@@ -414,3 +414,87 @@ Sparkline > .sparkline--max-color {
 Sparkline > .sparkline--min-color {
     color: $primary-darken-3;
 }
+
+/* Speed Test Modal */
+SpeedTestModal {
+    align: center middle;
+}
+
+#speed-modal-container {
+    width: 60%;
+    height: auto;
+    max-height: 80%;
+    background: $surface;
+    border: thick $primary;
+    padding: 1 2;
+}
+
+#speed-modal-title {
+    text-style: bold;
+    color: $primary;
+    margin-bottom: 1;
+}
+
+#speed-phase {
+    color: $foreground-muted;
+    text-style: italic;
+    margin-bottom: 1;
+}
+
+#speed-progress {
+    margin-bottom: 1;
+}
+
+.speed-result-row {
+    height: 1;
+    margin-left: 1;
+}
+
+.speed-label {
+    width: 14;
+    color: $foreground-muted;
+}
+
+.speed-value {
+    width: auto;
+    min-width: 12;
+}
+
+.speed-sparkline {
+    width: 1fr;
+    min-width: 10;
+    margin-left: 1;
+    max-height: 1;
+}
+
+.speed-grade {
+    width: auto;
+    margin-left: 2;
+    text-style: bold;
+}
+
+#speed-history {
+    margin-top: 1;
+    color: $foreground-muted;
+}
+
+.grade-a {
+    color: $success;
+}
+
+.grade-b {
+    color: $success;
+}
+
+.grade-c {
+    color: $warning;
+}
+
+.grade-d {
+    color: $error;
+}
+
+.grade-f {
+    color: $error;
+    text-style: bold;
+}

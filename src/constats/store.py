@@ -163,6 +163,10 @@ class MetricStore:
 
         return rates
 
+    def get_speed_test_history(self, *, limit: int = 10) -> list[dict[str, Any]]:
+        """Return recent speed test results."""
+        return self.get_recent(metric_type="speed_test", limit=limit)
+
     # ── Maintenance ─────────────────────────────────────────────────────
 
     def prune(self, *, max_age_ms: int) -> None:

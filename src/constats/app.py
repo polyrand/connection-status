@@ -34,6 +34,7 @@ from constats.widgets import NetworkSection
 from constats.widgets import ProvidersSection
 from constats.widgets import RightColumn
 from constats.widgets import RouterSection
+from constats.widgets import SpeedTestModal
 from constats.widgets import TcpConnectionData
 from constats.widgets import TcpConnectionsModal
 from constats.widgets import TcpSection
@@ -64,6 +65,7 @@ class NetworkMonitorApp(App[None]):
     BINDINGS = [
         ("q", "quit", "Quit"),
         ("r", "refresh", "Refresh"),
+        ("s", "speed_test", "Speed Test"),
         ("t", "show_tcp_connections", "TCP Details"),
         ("w", "show_wifi_info", "WiFi Info"),
     ]
@@ -440,6 +442,9 @@ class NetworkMonitorApp(App[None]):
 
     def on_tcp_section_show_connections(self) -> None:
         self.action_show_tcp_connections()
+
+    def action_speed_test(self) -> None:
+        self.push_screen(SpeedTestModal(store=self.store))
 
     def action_show_wifi_info(self) -> None:
         self.push_screen(WifiInfoModal())

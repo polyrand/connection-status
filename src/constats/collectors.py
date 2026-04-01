@@ -1,11 +1,16 @@
 """Async collector functions for network metrics."""
 
 import asyncio
+import os
 import re
 import socket
+import statistics
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
+import httpx
 import psutil
 
 
@@ -716,3 +721,469 @@ def format_bytes_rate(bytes_per_sec: float) -> str:
         return f"{bytes_per_sec / 1_000:.1f} KB/s"
     else:
         return f"{bytes_per_sec:.0f} B/s"
+
+
+# ── Speed test with bufferbloat detection ──────────────────────────────
+#
+# Bufferbloat is when oversized network buffers (in routers, modems, or ISP
+# equipment) absorb packets during heavy traffic instead of signaling
+# congestion. The result: latency skyrockets under load even though raw
+# throughput looks fine. A 100 Mbps connection with bad bufferbloat can have
+# 800ms+ pings during a file download, making video calls stutter and games
+# lag.
+#
+# Detection works by comparing latency at rest vs. latency under load:
+#   1. Measure baseline (idle) latency with a series of pings.
+#   2. Saturate the connection (download, then upload) using Cloudflare's
+#      speed test endpoints while simultaneously pinging.
+#   3. bufferbloat = median(loaded pings) - median(idle pings).
+#
+# Grading follows the Waveform/Cloudflare scale:
+#   A (<5ms)   — connection has active queue management (AQM/SQM)
+#   B (5-30ms) — minor, unlikely to notice
+#   C (30-60ms)— moderate, noticeable in video calls
+#   D (60-200ms)— significant, real-time apps degrade
+#   F (>200ms) — severe, classic unmanaged buffers
+#
+# The test is on-demand only (triggered by the user) because it deliberately
+# saturates the connection for ~23 seconds.
+#
+# Concurrency model:
+#   - Multiple httpx streaming workers run in an asyncio.TaskGroup to
+#     saturate bandwidth. A monitor task inside the same group tracks
+#     elapsed time and signals workers to stop via an asyncio.Event.
+#   - ping_once() uses a subprocess, so ping timing stays accurate even
+#     while httpx coroutines are actively transferring data.
+#   - A ramp-up strategy starts with smaller downloads (10 MB) and adds
+#     larger ones (100 MB) after 3 seconds if throughput exceeds 50 Mbps,
+#     so slow connections aren't overwhelmed while fast ones get saturated.
+
+
+class BufferbloatGrade(StrEnum):
+    """Bufferbloat severity grade based on latency increase under load."""
+
+    A = "A"  # < 5ms — no bufferbloat
+    B = "B"  # 5-30ms — minor
+    C = "C"  # 30-60ms — moderate
+    D = "D"  # 60-200ms — significant
+    F = "F"  # > 200ms — severe
+
+
+@dataclass(slots=True, frozen=True)
+class SpeedTestPhaseResult:
+    """Result from a single speed test phase (download or upload)."""
+
+    speed_mbps: float
+    bytes_transferred: int
+    duration_secs: float
+    latency_samples: list[float]
+
+
+@dataclass(slots=True, frozen=True)
+class SpeedTestResult:
+    """Complete speed test result with bufferbloat detection."""
+
+    idle_latency_ms: float
+    download: SpeedTestPhaseResult
+    upload: SpeedTestPhaseResult
+    loaded_latency_ms: float
+    bufferbloat_ms: float
+    bufferbloat_grade: BufferbloatGrade
+
+
+@dataclass(slots=True, frozen=True)
+class SpeedTestProgress:
+    """Live progress update from a running speed test."""
+
+    phase: str
+    progress_pct: float
+    download_mbps: float
+    upload_mbps: float
+    latest_ping_ms: float | None
+
+
+def compute_bufferbloat_grade(*, idle_ms: float, loaded_ms: float) -> BufferbloatGrade:
+    """Grade bufferbloat based on latency increase under load.
+
+    Thresholds follow the Waveform bufferbloat test methodology.
+    """
+    increase = loaded_ms - idle_ms
+    if increase < 5:
+        return BufferbloatGrade.A
+    if increase < 30:
+        return BufferbloatGrade.B
+    if increase < 60:
+        return BufferbloatGrade.C
+    if increase < 200:
+        return BufferbloatGrade.D
+    return BufferbloatGrade.F
+
+
+async def measure_baseline_latency(
+    *,
+    target: str,
+    count: int = 10,
+    interval: float = 0.2,
+) -> list[float]:
+    """Collect baseline (idle) latency samples.
+
+    Run before any transfers to establish what "normal" latency looks like.
+    """
+    samples: list[float] = []
+    for _ in range(count):
+        latency = await ping_once(target=target, timeout=2.0)
+        if latency is not None:
+            samples.append(latency)
+        await asyncio.sleep(interval)
+    return samples
+
+
+async def ping_loop_during_transfer(
+    *,
+    target: str,
+    stop_event: asyncio.Event,
+    interval: float = 0.3,
+) -> list[float]:
+    """Ping target repeatedly until stop_event is set. Returns latency samples.
+
+    Runs concurrently with a download or upload transfer via TaskGroup.
+    The transfer sets stop_event when done; this loop collects the "loaded"
+    latency samples used to calculate bufferbloat.
+    """
+    samples: list[float] = []
+    while not stop_event.is_set():
+        latency = await ping_once(target=target, timeout=1.5)
+        if latency is not None:
+            samples.append(latency)
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval)
+        except TimeoutError:
+            pass
+    return samples
+
+
+# Cloudflare speed test endpoints (free, no API key required).
+# __down returns N random bytes; __up accepts a POST body.
+CLOUDFLARE_DOWN_URL = "https://speed.cloudflare.com/__down"
+CLOUDFLARE_UP_URL = "https://speed.cloudflare.com/__up"
+
+CHUNK_SIZE = 65536
+INITIAL_DOWNLOAD_BYTES = 10_000_000  # 10 MB per request at start
+LARGE_DOWNLOAD_BYTES = 100_000_000  # 100 MB per request after ramp-up
+UPLOAD_PAYLOAD_SIZE = 2_000_000  # 2 MB per POST
+NUM_WORKERS = 4  # concurrent HTTP connections per phase
+RAMP_CHECK_SECS = 3.0  # seconds before checking if we should ramp up
+RAMP_THRESHOLD_MBPS = 50.0  # add more workers if speed exceeds this
+
+
+async def _download_worker(
+    *,
+    client: httpx.AsyncClient,
+    byte_size: int,
+    accumulator: list[int],
+    cancel_event: asyncio.Event,
+) -> None:
+    """Download chunks from Cloudflare, accumulating byte count."""
+    url = f"{CLOUDFLARE_DOWN_URL}?bytes={byte_size}"
+    while not cancel_event.is_set():
+        try:
+            async with client.stream("GET", url) as response:
+                async for chunk in response.aiter_bytes(chunk_size=CHUNK_SIZE):
+                    if cancel_event.is_set():
+                        return
+                    accumulator[0] += len(chunk)
+        except httpx.HTTPError:
+            return
+
+
+async def _upload_worker(
+    *,
+    client: httpx.AsyncClient,
+    payload: bytes,
+    accumulator: list[int],
+    cancel_event: asyncio.Event,
+) -> None:
+    """Upload payload to Cloudflare repeatedly, accumulating byte count."""
+    while not cancel_event.is_set():
+        try:
+            await client.post(CLOUDFLARE_UP_URL, content=payload)
+            accumulator[0] += len(payload)
+        except httpx.HTTPError:
+            return
+
+
+async def run_download_test(
+    *,
+    duration_target: float = 10.0,
+    on_progress: Callable[[int, float], None] | None = None,
+) -> tuple[int, float]:
+    """Download from Cloudflare speed test. Returns (total_bytes, elapsed_secs).
+
+    Spawns NUM_WORKERS concurrent streaming GETs inside a TaskGroup. A monitor
+    task tracks elapsed time, reports progress, handles ramp-up, and signals
+    workers to stop via cancel_event when duration_target is reached.
+    """
+    accumulator: list[int] = [0]
+    cancel_event = asyncio.Event()
+    start = time.monotonic()
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout=30.0)) as client:
+
+        async def _monitor(tg: asyncio.TaskGroup) -> None:
+            ramped = False
+            while not cancel_event.is_set():
+                await asyncio.sleep(0.5)
+                elapsed = time.monotonic() - start
+                if on_progress is not None:
+                    on_progress(accumulator[0], elapsed)
+                if elapsed >= duration_target:
+                    cancel_event.set()
+                    return
+                # Ramp up for fast connections
+                is_past_ramp_check = elapsed >= RAMP_CHECK_SECS
+                if is_past_ramp_check and not ramped:
+                    current_mbps = (accumulator[0] * 8) / (elapsed * 1_000_000)
+                    if current_mbps > RAMP_THRESHOLD_MBPS:
+                        for _ in range(NUM_WORKERS):
+                            tg.create_task(
+                                _download_worker(
+                                    client=client,
+                                    byte_size=LARGE_DOWNLOAD_BYTES,
+                                    accumulator=accumulator,
+                                    cancel_event=cancel_event,
+                                )
+                            )
+                    ramped = True
+
+        async with asyncio.TaskGroup() as tg:
+            for _ in range(NUM_WORKERS):
+                tg.create_task(
+                    _download_worker(
+                        client=client,
+                        byte_size=INITIAL_DOWNLOAD_BYTES,
+                        accumulator=accumulator,
+                        cancel_event=cancel_event,
+                    )
+                )
+            tg.create_task(_monitor(tg))
+
+    elapsed = time.monotonic() - start
+    return accumulator[0], elapsed
+
+
+async def run_upload_test(
+    *,
+    duration_target: float = 10.0,
+    on_progress: Callable[[int, float], None] | None = None,
+) -> tuple[int, float]:
+    """Upload to Cloudflare speed test. Returns (total_bytes, elapsed_secs).
+
+    Same TaskGroup + monitor pattern as run_download_test, but POSTs random
+    data instead of streaming GETs. No ramp-up needed for upload since the
+    fixed 2 MB payload size works well across connection speeds.
+    """
+    payload = os.urandom(UPLOAD_PAYLOAD_SIZE)
+    accumulator: list[int] = [0]
+    cancel_event = asyncio.Event()
+    start = time.monotonic()
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout=30.0)) as client:
+
+        async def _monitor() -> None:
+            while not cancel_event.is_set():
+                await asyncio.sleep(0.5)
+                elapsed = time.monotonic() - start
+                if on_progress is not None:
+                    on_progress(accumulator[0], elapsed)
+                if elapsed >= duration_target:
+                    cancel_event.set()
+                    return
+
+        async with asyncio.TaskGroup() as tg:
+            for _ in range(NUM_WORKERS):
+                tg.create_task(
+                    _upload_worker(
+                        client=client,
+                        payload=payload,
+                        accumulator=accumulator,
+                        cancel_event=cancel_event,
+                    )
+                )
+            tg.create_task(_monitor())
+
+    elapsed = time.monotonic() - start
+    return accumulator[0], elapsed
+
+
+async def run_speed_test(
+    *,
+    ping_target: str = "1.1.1.1",
+    on_progress: Callable[[SpeedTestProgress], None] | None = None,
+) -> SpeedTestResult:
+    """Run a complete speed test with bufferbloat detection (~23 seconds).
+
+    Five phases:
+      1. Baseline latency    — 10 idle pings (~2s)
+      2. Download + pings    — saturate downlink, ping concurrently (~10s)
+      3. Drain pause         — let buffers clear (~1s)
+      4. Upload + pings      — saturate uplink, ping concurrently (~10s)
+      5. Compute results     — median comparison, grade assignment
+
+    on_progress is called every ~0.5s with live speed/ping data so the UI
+    can show sparklines and values in real-time.
+    """
+
+    def _report(
+        *,
+        phase: str,
+        pct: float,
+        download_mbps: float = 0.0,
+        upload_mbps: float = 0.0,
+        latest_ping_ms: float | None = None,
+    ) -> None:
+        if on_progress is not None:
+            on_progress(
+                SpeedTestProgress(
+                    phase=phase,
+                    progress_pct=pct,
+                    download_mbps=download_mbps,
+                    upload_mbps=upload_mbps,
+                    latest_ping_ms=latest_ping_ms,
+                )
+            )
+
+    # Phase 1: Baseline latency (~2s)
+    # Ping with no load to establish what "normal" latency looks like.
+    _report(phase="Measuring baseline latency...", pct=0.0)
+    baseline_samples = await measure_baseline_latency(
+        target=ping_target,
+        count=10,
+        interval=0.2,
+    )
+    if not baseline_samples:
+        raise ConnectionError("Cannot reach ping target — check connectivity")
+    idle_latency_ms = statistics.median(baseline_samples)
+
+    # Phase 2: Download + loaded pings (~10s)
+    # Saturate the downlink while pinging concurrently. The ping subprocess
+    # runs independently of httpx I/O, so timing stays accurate under load.
+    download_stop = asyncio.Event()
+    download_ping_samples: list[float] = []
+    download_bytes = 0
+    download_elapsed = 0.0
+
+    async def _download_phase() -> None:
+        nonlocal download_bytes, download_elapsed
+
+        def _on_dl_progress(total_bytes: int, elapsed: float) -> None:
+            mbps = (total_bytes * 8) / (elapsed * 1_000_000) if elapsed > 0 else 0.0
+            latest_ping = download_ping_samples[-1] if download_ping_samples else None
+            _report(
+                phase="Testing download speed...",
+                pct=10.0 + (elapsed / 10.0) * 35.0,
+                download_mbps=mbps,
+                latest_ping_ms=latest_ping,
+            )
+
+        download_bytes, download_elapsed = await run_download_test(
+            duration_target=10.0,
+            on_progress=_on_dl_progress,
+        )
+        download_stop.set()
+
+    async def _download_ping_phase() -> None:
+        nonlocal download_ping_samples
+        download_ping_samples = await ping_loop_during_transfer(
+            target=ping_target,
+            stop_event=download_stop,
+        )
+
+    async with asyncio.TaskGroup() as tg:
+        tg.create_task(_download_phase())
+        tg.create_task(_download_ping_phase())
+
+    download_speed_mbps = (download_bytes * 8) / (download_elapsed * 1_000_000)
+    download_result = SpeedTestPhaseResult(
+        speed_mbps=download_speed_mbps,
+        bytes_transferred=download_bytes,
+        duration_secs=download_elapsed,
+        latency_samples=download_ping_samples,
+    )
+
+    # Phase 3: Brief pause (~1s)
+    # Let in-flight packets drain so the upload phase starts clean.
+    _report(phase="Draining...", pct=50.0, download_mbps=download_speed_mbps)
+    await asyncio.sleep(1.0)
+
+    # Phase 4: Upload + loaded pings (~10s)
+    upload_stop = asyncio.Event()
+    upload_ping_samples: list[float] = []
+    upload_bytes = 0
+    upload_elapsed = 0.0
+
+    async def _upload_phase() -> None:
+        nonlocal upload_bytes, upload_elapsed
+
+        def _on_ul_progress(total_bytes: int, elapsed: float) -> None:
+            mbps = (total_bytes * 8) / (elapsed * 1_000_000) if elapsed > 0 else 0.0
+            latest_ping = upload_ping_samples[-1] if upload_ping_samples else None
+            _report(
+                phase="Testing upload speed...",
+                pct=55.0 + (elapsed / 10.0) * 35.0,
+                download_mbps=download_speed_mbps,
+                upload_mbps=mbps,
+                latest_ping_ms=latest_ping,
+            )
+
+        upload_bytes, upload_elapsed = await run_upload_test(
+            duration_target=10.0,
+            on_progress=_on_ul_progress,
+        )
+        upload_stop.set()
+
+    async def _upload_ping_phase() -> None:
+        nonlocal upload_ping_samples
+        upload_ping_samples = await ping_loop_during_transfer(
+            target=ping_target,
+            stop_event=upload_stop,
+        )
+
+    async with asyncio.TaskGroup() as tg:
+        tg.create_task(_upload_phase())
+        tg.create_task(_upload_ping_phase())
+
+    upload_speed_mbps = (upload_bytes * 8) / (upload_elapsed * 1_000_000)
+    upload_result = SpeedTestPhaseResult(
+        speed_mbps=upload_speed_mbps,
+        bytes_transferred=upload_bytes,
+        duration_secs=upload_elapsed,
+        latency_samples=upload_ping_samples,
+    )
+
+    # Phase 5: Compute results
+    # Use median (not mean) because it's robust to outlier pings — a single
+    # 500ms spike during transfer doesn't dominate the result.
+    all_loaded_samples = download_ping_samples + upload_ping_samples
+    loaded_latency_ms = (
+        statistics.median(all_loaded_samples) if all_loaded_samples else idle_latency_ms
+    )
+    bufferbloat_ms = loaded_latency_ms - idle_latency_ms
+    grade = compute_bufferbloat_grade(
+        idle_ms=idle_latency_ms, loaded_ms=loaded_latency_ms
+    )
+
+    _report(
+        phase="Done",
+        pct=100.0,
+        download_mbps=download_speed_mbps,
+        upload_mbps=upload_speed_mbps,
+    )
+
+    return SpeedTestResult(
+        idle_latency_ms=idle_latency_ms,
+        download=download_result,
+        upload=upload_result,
+        loaded_latency_ms=loaded_latency_ms,
+        bufferbloat_ms=bufferbloat_ms,
+        bufferbloat_grade=grade,
+    )
