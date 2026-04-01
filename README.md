@@ -1,6 +1,6 @@
 # Connection status TUI
 
-Initially inspired by [WhyFi](https://whyfi.network/). But I wanted something on the terminal instead of the menu bar. And more customizable.
+Initially inspired by [WhyFi](https://whyfi.network/). But I wanted something on the terminal instead of the menu bar. And more customizable. For those interested, the code itself was mostly written by LLMs.
 
 ## Features
 
