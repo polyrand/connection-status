@@ -212,6 +212,41 @@ async def _get_interface_ip(interface: str) -> str | None:
     return None
 
 
+async def get_wired_ip() -> str | None:
+    """Get IP address of the first active wired interface (macOS).
+
+    Parses `networksetup -listallhardwareports` to find Ethernet/Thunderbolt/USB
+    interfaces, then returns the IP of the first one that has an address.
+    """
+    proc = await asyncio.create_subprocess_exec(
+        "networksetup",
+        "-listallhardwareports",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    stdout, _ = await proc.communicate()
+
+    wired_keywords = {"ethernet", "thunderbolt", "usb"}
+    device = None
+
+    for line in stdout.decode().splitlines():
+        lower = line.lower()
+        if lower.startswith("hardware port:"):
+            port_name = lower.split(":", 1)[-1].strip()
+            is_wired = any(kw in port_name for kw in wired_keywords)
+            device = None  # reset for next block
+            if is_wired:
+                device = "pending"
+        elif device == "pending" and lower.startswith("device:"):
+            iface = line.split(":", 1)[-1].strip()
+            ip = await _get_interface_ip(iface)
+            if ip:
+                return ip
+            device = None
+
+    return None
+
+
 async def _get_system_profiler_wifi() -> dict[str, str | int | None]:
     """Get WiFi details from system_profiler."""
     proc = await asyncio.create_subprocess_exec(

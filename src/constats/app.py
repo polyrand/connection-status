@@ -26,6 +26,7 @@ from constats.collectors import get_tcp_connections
 from constats.collectors import get_tcp_counts
 from constats.collectors import get_wifi_details
 from constats.collectors import get_wifi_info
+from constats.collectors import get_wired_ip
 from constats.collectors import ping_once
 from constats.store import MetricStore
 from constats.widgets import DnsSection
@@ -237,7 +238,11 @@ class NetworkMonitorApp(App[None]):
     async def _collect_wifi_details_loop(self) -> None:
         while True:
             try:
-                details = await get_wifi_details()
+                async with asyncio.TaskGroup() as tg:
+                    details_task = tg.create_task(get_wifi_details())
+                    wired_ip_task = tg.create_task(get_wired_ip())
+                details = details_task.result()
+                wired_ip = wired_ip_task.result()
                 self.store.insert(
                     metric_type="wifi_details",
                     data={
@@ -249,6 +254,7 @@ class NetworkMonitorApp(App[None]):
                         "phy_mode": details.phy_mode,
                         "mcs_index": details.mcs_index,
                         "band": details.band,
+                        "wired_ip": wired_ip,
                     },
                 )
             except Exception:
@@ -392,6 +398,7 @@ class NetworkMonitorApp(App[None]):
                 tx_rate=latest_wifi.get("tx_rate"),
                 phy_mode=latest_wifi.get("phy_mode"),
                 mcs_index=latest_wifi.get("mcs_index"),
+                wired_ip=latest_wifi.get("wired_ip"),
             )
         )
 

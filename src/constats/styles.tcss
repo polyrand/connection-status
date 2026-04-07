@@ -103,6 +103,7 @@ RouterSection .wifi-detail-value {
     width: auto;
     min-width: 12;
     color: $foreground;
+    margin-left: 1;
     margin-right: 2;
 }
 

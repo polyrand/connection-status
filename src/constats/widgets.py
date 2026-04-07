@@ -302,6 +302,7 @@ class WifiDetailsData:
     tx_rate: int | None
     phy_mode: str | None
     mcs_index: int | None
+    wired_ip: str | None = None
 
 
 class RouterSection(Static):
@@ -341,23 +342,28 @@ class RouterSection(Static):
         )
         yield LossMetricRow(id="loss")
         with Horizontal(classes="wifi-details-row"):
-            yield Label("IP", classes="wifi-detail-label")
+            yield Label("WiFi", classes="wifi-detail-label")
             yield Label("--", id="wifi-ip", classes="wifi-detail-value")
+            yield Label("Wired", classes="wifi-detail-label")
+            yield Label("--", id="wired-ip", classes="wifi-detail-value")
+        with Horizontal(classes="wifi-details-row"):
             yield Label("Ch", classes="wifi-detail-label")
             yield Label("--", id="wifi-channel", classes="wifi-detail-value")
-        with Horizontal(classes="wifi-details-row"):
             yield Label("RSSI", classes="wifi-detail-label")
             yield Label("--", id="wifi-rssi", classes="wifi-detail-value")
+        with Horizontal(classes="wifi-details-row"):
             yield Label("Noise", classes="wifi-detail-label")
             yield Label("--", id="wifi-noise", classes="wifi-detail-value")
-        with Horizontal(classes="wifi-details-row"):
             yield Label("TX", classes="wifi-detail-label")
             yield Label("--", id="wifi-tx", classes="wifi-detail-value")
+        with Horizontal(classes="wifi-details-row"):
             yield Label("PHY", classes="wifi-detail-label")
             yield Label("--", id="wifi-phy", classes="wifi-detail-value")
-        with Horizontal(classes="wifi-details-row"):
             yield Label("MCS", classes="wifi-detail-label")
             yield Label("--", id="wifi-mcs", classes="wifi-detail-value")
+        with Horizontal(classes="wifi-details-row"):
+            yield Label("", classes="wifi-detail-label")
+            yield Label("", classes="wifi-detail-value")
             yield Label("", classes="wifi-detail-label")
             yield Label("(click for info)", id="wifi-hint", classes="wifi-detail-hint")
 
@@ -397,6 +403,9 @@ class RouterSection(Static):
         try:
             ip_label = self.query_one("#wifi-ip", Label)
             ip_label.update(details.ip_address or "--")
+
+            wired_label = self.query_one("#wired-ip", Label)
+            wired_label.update(details.wired_ip or "--")
 
             channel_label = self.query_one("#wifi-channel", Label)
             channel_label.update(self._format_channel(details.channel))
