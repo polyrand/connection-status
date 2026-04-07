@@ -223,36 +223,23 @@ TcpConnectionsModal {
     height: auto;
 }
 
-/* Addresses Section */
-AddressesSection {
+/* Providers + Addresses side by side */
+#providers-addresses {
     height: auto;
-    margin-bottom: 1;
-}
-
-AddressesSection > .section-title {
-    text-style: bold;
-    color: $primary;
-}
-
-AddressRow {
-    height: 1;
     width: 100%;
-    margin-left: 1;
 }
 
-AddressRow > .addr-label {
-    width: 12;
-    color: $foreground-muted;
+#providers-addresses.narrow {
+    layout: vertical;
 }
 
-AddressRow > .addr-value {
-    width: auto;
-    margin-left: 1;
-    color: $foreground;
+#providers-addresses.narrow AddressesSection {
+    padding-left: 0;
 }
 
 /* Providers Section */
 ProvidersSection {
+    width: 1fr;
     height: auto;
     margin-bottom: 1;
 }
@@ -324,6 +311,37 @@ ProviderRow > .prov-total {
     text-align: right;
     margin-left: 1;
     color: $success;
+}
+
+/* Addresses Section */
+AddressesSection {
+    width: 1fr;
+    height: auto;
+    margin-bottom: 1;
+    padding-left: 2;
+}
+
+AddressesSection > .section-title {
+    text-style: bold;
+    color: $primary;
+    margin-bottom: 1;
+}
+
+AddressRow {
+    height: 1;
+    width: auto;
+    margin-left: 1;
+}
+
+AddressRow > .addr-label {
+    width: auto;
+    color: $foreground-muted;
+}
+
+AddressRow > .addr-value {
+    width: auto;
+    margin-left: 1;
+    color: $foreground;
 }
 
 /* Network Section */

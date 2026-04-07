@@ -102,12 +102,13 @@ class NetworkMonitorApp(App[None]):
             with Horizontal(id="columns"):
                 with LeftColumn():
                     yield RouterSection(title="Router", id="router")
-                    yield ProvidersSection(id="providers")
+                    with Horizontal(id="providers-addresses"):
+                        yield ProvidersSection(id="providers")
+                        yield AddressesSection(id="addresses")
                 with RightColumn():
                     yield DnsSection(id="dns")
                     yield TcpSection(id="tcp")
                     yield NetworkSection(id="network")
-                    yield AddressesSection(id="addresses")
         yield Footer()
 
     async def on_mount(self) -> None:
@@ -147,14 +148,18 @@ class NetworkMonitorApp(App[None]):
         right_col = self.query_one(RightColumn)
         columns = self.query_one("#columns", Horizontal)
 
+        prov_addr = self.query_one("#providers-addresses", Horizontal)
+
         if is_narrow:
             columns.add_class("narrow")
             left_col.add_class("narrow")
             right_col.add_class("narrow")
+            prov_addr.add_class("narrow")
         else:
             columns.remove_class("narrow")
             left_col.remove_class("narrow")
             right_col.remove_class("narrow")
+            prov_addr.remove_class("narrow")
 
     # ── Initialization ──────────────────────────────────────────────────
 
