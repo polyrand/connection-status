@@ -223,6 +223,34 @@ TcpConnectionsModal {
     height: auto;
 }
 
+/* Addresses Section */
+AddressesSection {
+    height: auto;
+    margin-bottom: 1;
+}
+
+AddressesSection > .section-title {
+    text-style: bold;
+    color: $primary;
+}
+
+AddressRow {
+    height: 1;
+    width: 100%;
+    margin-left: 1;
+}
+
+AddressRow > .addr-label {
+    width: 12;
+    color: $foreground-muted;
+}
+
+AddressRow > .addr-value {
+    width: auto;
+    margin-left: 1;
+    color: $foreground;
+}
+
 /* Providers Section */
 ProvidersSection {
     height: auto;

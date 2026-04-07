@@ -212,11 +212,23 @@ async def _get_interface_ip(interface: str) -> str | None:
     return None
 
 
-async def get_wired_ip() -> str | None:
-    """Get IP address of the first active wired interface (macOS).
+async def get_wired_ips() -> list[tuple[str, str]]:
+    """Get IP addresses of all active wired interfaces (macOS).
 
-    Parses `networksetup -listallhardwareports` to find Ethernet/Thunderbolt/USB
-    interfaces, then returns the IP of the first one that has an address.
+    Parses `networksetup -listallhardwareports` which outputs blocks like:
+        Hardware Port: USB 10/100/1000 LAN
+        Device: en7
+    Each block has a port name and a BSD device name.
+
+    We match port names containing "ethernet", "thunderbolt", or "usb"
+    (case-insensitive) to identify wired interfaces — these cover built-in
+    Ethernet, Thunderbolt-to-Ethernet adapters, USB-C docks, and USB LAN
+    dongles. For each match we call `ipconfig getifaddr <device>` and keep
+    only those that currently have an IPv4 address.
+
+    Returns a list of (port_name, ip_address) tuples for all active wired
+    interfaces, since a machine may have multiple (e.g. Thunderbolt dock +
+    USB adapter).
     """
     proc = await asyncio.create_subprocess_exec(
         "networksetup",
@@ -227,24 +239,27 @@ async def get_wired_ip() -> str | None:
     stdout, _ = await proc.communicate()
 
     wired_keywords = {"ethernet", "thunderbolt", "usb"}
-    device = None
+    candidates: list[tuple[str, str]] = []  # (port_name, device)
+    current_port: str | None = None
 
     for line in stdout.decode().splitlines():
         lower = line.lower()
         if lower.startswith("hardware port:"):
-            port_name = lower.split(":", 1)[-1].strip()
-            is_wired = any(kw in port_name for kw in wired_keywords)
-            device = None  # reset for next block
-            if is_wired:
-                device = "pending"
-        elif device == "pending" and lower.startswith("device:"):
-            iface = line.split(":", 1)[-1].strip()
-            ip = await _get_interface_ip(iface)
-            if ip:
-                return ip
-            device = None
+            port_name = line.split(":", 1)[-1].strip()
+            is_wired = any(kw in port_name.lower() for kw in wired_keywords)
+            current_port = port_name if is_wired else None
+        elif current_port and lower.startswith("device:"):
+            device = line.split(":", 1)[-1].strip()
+            candidates.append((current_port, device))
+            current_port = None
 
-    return None
+    results: list[tuple[str, str]] = []
+    for port_name, device in candidates:
+        ip = await _get_interface_ip(device)
+        if ip:
+            results.append((port_name, ip))
+
+    return results
 
 
 async def _get_system_profiler_wifi() -> dict[str, str | int | None]:

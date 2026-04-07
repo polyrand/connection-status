@@ -302,7 +302,6 @@ class WifiDetailsData:
     tx_rate: int | None
     phy_mode: str | None
     mcs_index: int | None
-    wired_ip: str | None = None
 
 
 class RouterSection(Static):
@@ -341,11 +340,6 @@ class RouterSection(Static):
             id="jitter",
         )
         yield LossMetricRow(id="loss")
-        with Horizontal(classes="wifi-details-row"):
-            yield Label("WiFi", classes="wifi-detail-label")
-            yield Label("--", id="wifi-ip", classes="wifi-detail-value")
-            yield Label("Wired", classes="wifi-detail-label")
-            yield Label("--", id="wired-ip", classes="wifi-detail-value")
         with Horizontal(classes="wifi-details-row"):
             yield Label("Ch", classes="wifi-detail-label")
             yield Label("--", id="wifi-channel", classes="wifi-detail-value")
@@ -401,12 +395,6 @@ class RouterSection(Static):
 
     def update_wifi_details(self, details: WifiDetailsData) -> None:
         try:
-            ip_label = self.query_one("#wifi-ip", Label)
-            ip_label.update(details.ip_address or "--")
-
-            wired_label = self.query_one("#wired-ip", Label)
-            wired_label.update(details.wired_ip or "--")
-
             channel_label = self.query_one("#wifi-channel", Label)
             channel_label.update(self._format_channel(details.channel))
 
@@ -694,6 +682,61 @@ class NetworkSection(Static):
     ) -> None:
         row = self.ensure_interface(iface_name)
         row.update_rates(down_rate=down_rate, up_rate=up_rate)
+
+
+class AddressRow(Horizontal):
+    """A row showing a label and IP address."""
+
+    @override
+    def compose(self) -> ComposeResult:
+        yield Label("", classes="addr-label")
+        yield Label("--", classes="addr-value")
+
+
+class AddressesSection(Static):
+    """Section showing local IP addresses (WiFi + wired)."""
+
+    @override
+    def compose(self) -> ComposeResult:
+        yield Label("Addresses", classes="section-title")
+
+    def update_addresses(
+        self,
+        wifi_ip: str | None,
+        wired_ips: list[tuple[str, str]],
+    ) -> None:
+        """Update the displayed addresses.
+
+        Args:
+            wifi_ip: WiFi interface IP (en0), or None if not connected.
+            wired_ips: List of (port_name, ip) for active wired interfaces.
+        """
+        entries: list[tuple[str, str, str]] = []  # (id, label, ip)
+        if wifi_ip:
+            entries.append(("addr-wifi", "WiFi", wifi_ip))
+        for i, (port_name, ip) in enumerate(wired_ips):
+            entries.append((f"addr-wired-{i}", port_name, ip))
+
+        wanted_ids = {e[0] for e in entries}
+
+        # Remove rows that are no longer needed
+        for row in self.query(AddressRow):
+            if row.id not in wanted_ids:
+                row.remove()
+
+        # Create or update rows
+        for row_id, label, ip in entries:
+            row = self._ensure_row(row_id)
+            row.query_one(".addr-label", Label).update(label)
+            row.query_one(".addr-value", Label).update(ip)
+
+    def _ensure_row(self, row_id: str) -> AddressRow:
+        try:
+            return self.query_one(f"#{row_id}", AddressRow)
+        except Exception:
+            row = AddressRow(id=row_id)
+            self.mount(row)
+            return row
 
 
 class ProviderRow(Horizontal):

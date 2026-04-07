@@ -26,9 +26,10 @@ from constats.collectors import get_tcp_connections
 from constats.collectors import get_tcp_counts
 from constats.collectors import get_wifi_details
 from constats.collectors import get_wifi_info
-from constats.collectors import get_wired_ip
+from constats.collectors import get_wired_ips
 from constats.collectors import ping_once
 from constats.store import MetricStore
+from constats.widgets import AddressesSection
 from constats.widgets import DnsSection
 from constats.widgets import LeftColumn
 from constats.widgets import NetworkSection
@@ -106,6 +107,7 @@ class NetworkMonitorApp(App[None]):
                     yield DnsSection(id="dns")
                     yield TcpSection(id="tcp")
                     yield NetworkSection(id="network")
+                    yield AddressesSection(id="addresses")
         yield Footer()
 
     async def on_mount(self) -> None:
@@ -240,9 +242,9 @@ class NetworkMonitorApp(App[None]):
             try:
                 async with asyncio.TaskGroup() as tg:
                     details_task = tg.create_task(get_wifi_details())
-                    wired_ip_task = tg.create_task(get_wired_ip())
+                    wired_task = tg.create_task(get_wired_ips())
                 details = details_task.result()
-                wired_ip = wired_ip_task.result()
+                wired_ips = wired_task.result()
                 self.store.insert(
                     metric_type="wifi_details",
                     data={
@@ -254,7 +256,13 @@ class NetworkMonitorApp(App[None]):
                         "phy_mode": details.phy_mode,
                         "mcs_index": details.mcs_index,
                         "band": details.band,
-                        "wired_ip": wired_ip,
+                    },
+                )
+                self.store.insert(
+                    metric_type="local_addresses",
+                    data={
+                        "wifi_ip": details.ip_address,
+                        "wired_ips": wired_ips,
                     },
                 )
             except Exception:
@@ -324,6 +332,7 @@ class NetworkMonitorApp(App[None]):
         self._render_tcp()
         self._render_network()
         self._render_wifi_details()
+        self._render_addresses()
         self._render_providers()
 
     def _render_router(self) -> None:
@@ -398,8 +407,20 @@ class NetworkMonitorApp(App[None]):
                 tx_rate=latest_wifi.get("tx_rate"),
                 phy_mode=latest_wifi.get("phy_mode"),
                 mcs_index=latest_wifi.get("mcs_index"),
-                wired_ip=latest_wifi.get("wired_ip"),
             )
+        )
+
+    def _render_addresses(self) -> None:
+        latest = self.store.get_latest(metric_type="local_addresses")
+        if latest is None:
+            return
+        if not self._is_new(metric_type="local_addresses", row=latest):
+            return
+
+        addresses_section = self.query_one("#addresses", AddressesSection)
+        addresses_section.update_addresses(
+            wifi_ip=latest.get("wifi_ip"),
+            wired_ips=latest.get("wired_ips", []),
         )
 
     def _render_providers(self) -> None:
